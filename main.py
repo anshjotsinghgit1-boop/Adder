@@ -15,7 +15,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import Message
+from aiogram.types import BufferedInputFile, Message
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
@@ -54,6 +54,8 @@ SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
+# QR login and any 2FA prompt must only ever appear in the owner's private chat.
+dp.message.filter(F.chat.type == "private")
 clients: dict[int, TelegramClient] = {}
 pending_logins: dict[int, TelegramClient] = {}
 monitoring_enabled = True
@@ -244,13 +246,11 @@ async def reconnect_loop() -> None:
                 log.exception("Reconnect failed for account %s", account_id)
 
 
-def qr_image(url: str) -> io.BytesIO:
+def qr_image(url: str) -> BufferedInputFile:
     image = qrcode.make(url)
     stream = io.BytesIO()
     image.save(stream, format="PNG")
-    stream.seek(0)
-    stream.name = "adder-login-qr.png"
-    return stream
+    return BufferedInputFile(stream.getvalue(), filename="adder-login-qr.png")
 
 
 @dp.message(CommandStart(), F.from_user.id == OWNER_ID)
