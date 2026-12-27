@@ -12,8 +12,6 @@ import aiosqlite
 import qrcode
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BufferedInputFile, Message
 from cryptography.fernet import Fernet, InvalidToken
@@ -59,10 +57,6 @@ dp.message.filter(F.chat.type == "private")
 clients: dict[int, TelegramClient] = {}
 pending_logins: dict[int, TelegramClient] = {}
 monitoring_enabled = True
-
-
-class LoginFlow(StatesGroup):
-    waiting_for_2fa = State()
 
 
 async def db() -> aiosqlite.Connection:
@@ -276,7 +270,7 @@ async def start(message: Message):
 
 
 @dp.message(Command("login"), F.from_user.id == OWNER_ID)
-async def login(message: Message, state: FSMContext):
+async def login(message: Message):
     if pending_logins:
         await message.answer("A QR login is already in progress. Finish it first.")
         return
@@ -296,10 +290,12 @@ async def login(message: Message, state: FSMContext):
         try:
             user = await qr.wait(timeout=120)
         except SessionPasswordNeededError:
-            await state.set_state(LoginFlow.waiting_for_2fa)
+            pending_logins.pop(OWNER_ID, None)
+            await client.disconnect()
             await message.answer(
-                "QR scanned. This account has two-step verification enabled. "
-                "Send its 2FA password here; the message will be deleted after processing."
+                "QR scanned, but this account requires a Telegram 2FA password. "
+                "For security, Adder will not collect your Telegram password in chat. "
+                "This account was not added; use an approved secure login method instead."
             )
             return
 
@@ -307,7 +303,6 @@ async def login(message: Message, state: FSMContext):
         clients[account_id] = client
         attach_monitor(client, account_id)
         pending_logins.pop(OWNER_ID, None)
-        await state.clear()
         await message.answer(
             f"✅ Account connected.\nAccount ID: <code>{account_id}</code>\n"
             f"Name: {user.first_name}\nTelegram ID: <code>{user.id}</code>",
@@ -322,39 +317,6 @@ async def login(message: Message, state: FSMContext):
         pending_logins.pop(OWNER_ID, None)
         await client.disconnect()
         await message.answer(f"Login failed: {type(exc).__name__}. Try /login again.")
-
-
-@dp.message(LoginFlow.waiting_for_2fa, F.from_user.id == OWNER_ID)
-async def finish_2fa(message: Message, state: FSMContext):
-    client = pending_logins.get(OWNER_ID)
-    password = (message.text or "").strip()
-    try:
-        await message.delete()
-    except Exception:
-        pass
-    if not client or not password:
-        await state.clear()
-        await message.answer("Login expired. Run /login again.")
-        return
-    try:
-        await client.sign_in(password=password)
-        user = await client.get_me()
-        account_id = await save_account(user, client.session.save())
-        clients[account_id] = client
-        attach_monitor(client, account_id)
-        pending_logins.pop(OWNER_ID, None)
-        await state.clear()
-        await message.answer(
-            f"✅ 2FA verified. Account connected as {user.first_name}. "
-            f"Account ID: <code>{account_id}</code>",
-            parse_mode="HTML",
-        )
-    except Exception as exc:
-        log.exception("2FA login failed")
-        pending_logins.pop(OWNER_ID, None)
-        await client.disconnect()
-        await state.clear()
-        await message.answer(f"2FA login failed: {type(exc).__name__}. Run /login again.")
 
 
 @dp.message(Command("accounts"), F.from_user.id == OWNER_ID)
