@@ -16,7 +16,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BufferedInputFile, Message
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, utils
 from telethon.errors import SessionPasswordNeededError
 from telethon.sessions import StringSession
 
@@ -30,6 +30,15 @@ FERNET_KEY = os.getenv("FERNET_KEY", "").strip()
 DB_PATH = Path(os.getenv("DATABASE_PATH", "data/adder.sqlite3"))
 SESSIONS_DIR = Path(os.getenv("SESSIONS_DIR", "data/sessions"))
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+# Comma-separated Telegram group IDs. Empty means monitor no groups.
+try:
+    TARGET_GROUPS = {
+        int(value.strip())
+        for value in os.getenv("TARGET_GROUPS", "").split(",")
+        if value.strip()
+    }
+except ValueError as exc:
+    raise RuntimeError("TARGET_GROUPS must contain comma-separated numeric Telegram group IDs.") from exc
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -170,7 +179,7 @@ async def notify_owner(text: str) -> None:
 def attach_monitor(client: TelegramClient, account_id: int) -> None:
     @client.on(events.ChatAction)
     async def membership_change(event):
-        if not monitoring_enabled or not event.is_group:
+        if not monitoring_enabled or not event.is_group or int(event.chat_id or 0) not in TARGET_GROUPS:
             return
         try:
             if event.user_joined or event.user_added:
@@ -337,30 +346,43 @@ async def accounts(message: Message):
 
 
 async def collect_groups() -> list[str]:
+    """Return only configured target groups that connected accounts can see."""
     found: dict[int, str] = {}
     for account_id, client in list(clients.items()):
         if not client.is_connected():
             continue
         try:
-            async for dialog in client.iter_dialogs(limit=300):
+            async for dialog in client.iter_dialogs(limit=500):
                 entity = dialog.entity
-                if getattr(entity, "megagroup", False) or getattr(entity, "broadcast", False) is False and getattr(entity, "id", None):
-                    if getattr(entity, "title", None):
-                        found[int(entity.id)] = f"{entity.title} (chat {entity.id}; account {account_id})"
+                is_group = (
+                    getattr(entity, "megagroup", False)
+                    or getattr(entity, "gigagroup", False)
+                    or entity.__class__.__name__ == "Chat"
+                )
+                if not is_group:
+                    continue
+                marked_id = int(utils.get_peer_id(entity))
+                if marked_id in TARGET_GROUPS and getattr(entity, "title", None):
+                    found[marked_id] = f"{entity.title} — <code>{marked_id}</code>"
         except Exception:
             log.exception("Could not list groups for account %s", account_id)
-    return list(found.values())
+
+    # Keep configured IDs visible even if no connected account currently sees them.
+    return [
+        found.get(group_id, f"Unknown / not visible — <code>{group_id}</code>")
+        for group_id in sorted(TARGET_GROUPS)
+    ]
 
 
 async def count_groups() -> int:
-    return len(await collect_groups())
+    return len(TARGET_GROUPS)
 
 
 @dp.message(Command("groups"), F.from_user.id == OWNER_ID)
 async def groups(message: Message):
     items = await collect_groups()
     if not items:
-        await message.answer("No groups found, or no connected account is online.")
+        await message.answer("No TARGET_GROUPS configured. Add group IDs to .env and restart Adder.")
         return
     await message.answer(
         "<b>Groups visible to connected accounts</b>\n\n" +
@@ -395,7 +417,7 @@ async def turn_on(message: Message):
     global monitoring_enabled
     monitoring_enabled = True
     await set_setting("monitoring", "1")
-    await message.answer("🟢 Monitoring is ON.")
+    await message.answer("🟢 Monitoring is ON for TARGET_GROUPS only.")
 
 
 @dp.message(Command("off"), F.from_user.id == OWNER_ID)
