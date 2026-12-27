@@ -269,7 +269,7 @@ async def start(message: Message):
         "<b>Commands</b>\n"
         "/login — connect account with QR\n"
         "/accounts — connected accounts\n"
-        "/groups — list groups\n"
+        "/groups — list configured target groups\n"
         "/count — account count\n"
         "/status — system status\n"
         "/on or /off — monitoring toggle\n"
@@ -385,7 +385,7 @@ async def groups(message: Message):
         await message.answer("No TARGET_GROUPS configured. Add group IDs to .env and restart Adder.")
         return
     await message.answer(
-        "<b>Groups visible to connected accounts</b>\n\n" +
+        "<b>Configured target groups (allowlist)</b>\n\n" +
         "\n".join(f"• {item}" for item in items[:80]),
         parse_mode="HTML",
     )
@@ -405,7 +405,7 @@ async def status(message: Message):
         "🧩 <b>ADDER STATUS</b>\n"
         f"Saved accounts: {len(rows)}\n"
         f"Online accounts: {online}\n"
-        f"Monitored groups (visible): {await count_groups()}\n"
+        f"Configured target groups: {await count_groups()}\n"
         f"Monitoring: {'ON' if monitoring_enabled else 'OFF'}\n"
         f"Pending QR login: {'yes' if pending_logins else 'no'}",
         parse_mode="HTML",
